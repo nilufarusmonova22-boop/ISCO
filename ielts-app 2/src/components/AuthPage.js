@@ -3,14 +3,12 @@ import { auth, db } from '../firebase';
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfile } from 'firebase/auth';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 
-const TEACHER_CODE = 'AISHA2025';
 
 export default function AuthPage() {
   const [mode, setMode] = useState('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [pass, setPass] = useState('');
-  const [teacherCode, setTeacherCode] = useState('');
   const [showTeacher, setShowTeacher] = useState(false);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
@@ -42,19 +40,11 @@ export default function AuthPage() {
   };
 
   const handleTeacherLogin = async () => {
-    if (teacherCode!==TEACHER_CODE) { setErr("Noto'g'ri maxfiy kod!"); return; }
     if (!pass||pass.length<6) { setErr("Parol kamida 6 ta belgi!"); return; }
     setLoading(true); setErr('');
     try {
       const tEmail = 'aisha.isco.teacher@gmail.com';
-      try { await signInWithEmailAndPassword(auth, tEmail, pass); }
-      catch(e) {
-        if (e.code==='auth/invalid-credential'||e.code==='auth/user-not-found') {
-          const cred = await createUserWithEmailAndPassword(auth, tEmail, pass);
-          await updateProfile(cred.user, { displayName:'Aisha' });
-          await setDoc(doc(db,'users',cred.user.uid), { name:'Aisha', role:'teacher', email:tEmail, createdAt:serverTimestamp() });
-        } else throw e;
-      }
+      await signInWithEmailAndPassword(auth, tEmail, pass);
     } catch(e) { setErr(e.message); }
     setLoading(false);
   };
@@ -123,15 +113,11 @@ export default function AuthPage() {
           </div>
         ) : (
           <div style={{ width:'100%', animation:'fadeUp .4s ease' }}>
-            <button onClick={()=>{setShowTeacher(false);setErr('');setTeacherCode('');setPass('');}} style={{ background:'none', border:'none', color:'var(--muted)', cursor:'pointer', marginBottom:24, display:'flex', alignItems:'center', gap:6, fontSize:'0.85rem' }}>← Orqaga</button>
+            <button onClick={()=>{setShowTeacher(false);setErr('');setPass('');}} style={{ background:'none', border:'none', color:'var(--muted)', cursor:'pointer', marginBottom:24, display:'flex', alignItems:'center', gap:6, fontSize:'0.85rem' }}>← Orqaga</button>
             <div style={{ textAlign:'center', marginBottom:24 }}>
               <div style={{ width:60, height:60, borderRadius:'50%', background:'linear-gradient(135deg,#ec4899,#8b5cf6)', display:'flex', alignItems:'center', justifyContent:'center', margin:'0 auto 12px', fontSize:'1.5rem' }}>👩‍🏫</div>
               <h2 style={{ fontFamily:'Syne', fontSize:'1.4rem', fontWeight:800 }}>Teacher — Aisha</h2>
-              <p style={{ color:'var(--muted)', fontSize:'0.82rem', marginTop:4 }}>Maxfiy kod va parol bilan kiring</p>
-            </div>
-            <div style={{ marginBottom:14 }}>
-              <label style={{ fontSize:'0.75rem', color:'var(--muted)', display:'block', marginBottom:6, letterSpacing:.5 }}>MAXFIY KOD</label>
-              <input type="password" value={teacherCode} onChange={e=>setTeacherCode(e.target.value)} placeholder="Maxfiy kod..." style={inp({'borderColor':'#ec489933'})} onFocus={e=>e.target.style.borderColor='#ec4899'} onBlur={e=>e.target.style.borderColor='#ec489933'}/>
+              <p style={{ color:'var(--muted)', fontSize:'0.82rem', marginTop:4 }}>Teacher akkauntingiz parolini kiriting</p>
             </div>
             <div style={{ marginBottom:20 }}>
               <label style={{ fontSize:'0.75rem', color:'var(--muted)', display:'block', marginBottom:6, letterSpacing:.5 }}>PAROL</label>
