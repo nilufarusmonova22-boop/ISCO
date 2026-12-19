@@ -317,7 +317,6 @@ function WritingExam({ test, user, userProfile, onClose }) {
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('focus', back);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const submit = () => {
