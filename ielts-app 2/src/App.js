@@ -13,9 +13,7 @@ import TestPage from './components/TestPage';
 import HomeworkPage from './components/HomeworkPage';
 import ProfilePage from './components/ProfilePage';
 import AdminPanel from './components/AdminPanel';
-import AdminLogin from './components/AdminLogin';
 
-const ADMIN_PASS = '5997165179';
 
 const PAGES = [
   { id:'home', icon:'⬡', label:'Home' },
@@ -37,14 +35,18 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [page, setPage] = useState('home');
   const [isAdmin, setIsAdmin] = useState(false);
-  const [showAdminLogin, setShowAdminLogin] = useState(false);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
 
   useEffect(() => {
-    if (sessionStorage.getItem('mb_admin') === ADMIN_PASS) setIsAdmin(true);
     const unsub = onAuthStateChanged(auth, async (u) => {
+      setIsAdmin(false);
+      setShowAdminPanel(false);
+      sessionStorage.removeItem('mb_admin');
       if (u) {
+        u.getIdTokenResult().then(({claims})=>{
+          if(auth.currentUser?.uid===u.uid)setIsAdmin(claims.admin===true);
+        }).catch(()=>{});
         setUser(u);
         try {
           const snap = await getDoc(doc(db, 'users', u.uid));
@@ -69,13 +71,6 @@ export default function App() {
   }, []);
 
   const handleLogout = () => { signOut(auth); setPage('home'); };
-  const handleAdminLogin = (pass) => {
-    if (pass === ADMIN_PASS) {
-      setIsAdmin(true); sessionStorage.setItem('mb_admin', pass);
-      setShowAdminLogin(false); setShowAdminPanel(true);
-    } else alert("❌ Parol noto'g'ri!");
-  };
-
   const isTeacher = userRole === 'teacher';
   const canUploadHomework = isTeacher || isAdmin;
 
@@ -134,13 +129,9 @@ export default function App() {
 
         {/* Bottom */}
         <div style={{ padding:'0 8px', width:'100%', display:'flex', flexDirection:'column', gap:6 }}>
-          {isAdmin ? (
+          {isAdmin && (
             <button onClick={()=>setShowAdminPanel(true)} style={{ display:'flex', alignItems:'center', gap:10, padding:'9px 12px', borderRadius:10, border:'1px solid var(--accent)44', background:'var(--accent)11', color:'var(--accent)', cursor:'pointer', width:'100%', whiteSpace:'nowrap' }}>
               <span>⚙</span>{sideOpen && <span style={{ fontSize:'0.82rem' }}>Admin</span>}
-            </button>
-          ) : (
-            <button onClick={()=>setShowAdminLogin(true)} style={{ display:'flex', alignItems:'center', gap:10, padding:'9px 12px', borderRadius:10, border:'1px solid var(--border)', background:'none', color:'var(--muted)', cursor:'pointer', width:'100%', whiteSpace:'nowrap' }}>
-              <span style={{ fontSize:'0.85rem' }}>🔐</span>{sideOpen && <span style={{ fontSize:'0.8rem' }}>Login</span>}
             </button>
           )}
           <button onClick={handleLogout} style={{ display:'flex', alignItems:'center', gap:10, padding:'9px 12px', borderRadius:10, border:'1px solid var(--red)33', background:'none', color:'var(--red)', cursor:'pointer', width:'100%', whiteSpace:'nowrap' }}>
@@ -182,7 +173,6 @@ export default function App() {
         </div>
       </main>
 
-      {showAdminLogin && <AdminLogin onLogin={handleAdminLogin} onClose={()=>setShowAdminLogin(false)} />}
       {showAdminPanel && isAdmin && <AdminPanel onClose={()=>setShowAdminPanel(false)} />}
     </div>
   );
