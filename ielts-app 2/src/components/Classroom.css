@@ -1,0 +1,11 @@
+.classroom{max-width:960px;margin:auto;padding:28px 20px}
+.classroom h1{margin:6px 0 20px;font:800 1.65rem Syne,sans-serif}
+.classroom small,.classroom strong{color:#57dfca}
+.classroom p{margin:16px 0;color:#aab3ce;line-height:1.55}
+.classroom .tools,.classroom .resultRow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.classroom .tools button,.classroom input,.classroom .resultRow{border:1px solid #343853;border-radius:11px;background:#171a2c;color:#eef1ff;padding:12px 16px;font:inherit;cursor:pointer}
+.classroom input{flex:1;min-width:0;cursor:text}
+.classroom .tools button:not([aria-pressed=false]){background:#574cda}
+.classroom .tools button.end{background:#ae304a}
+.classroom .resultRow{width:100%;margin:10px 0;justify-content:space-between;text-align:left;line-height:1.65;overflow-wrap:anywhere}
+.classroom .resultRow:hover{border-color:#57dfca}
