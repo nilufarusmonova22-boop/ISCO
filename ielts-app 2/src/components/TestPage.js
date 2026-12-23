@@ -205,6 +205,7 @@ function ActiveTest({ test, color, icon, label, user, userProfile, savedResult, 
 
   useEffect(() => {
     const el = document.documentElement;
+    if (document.fullscreenElement) return;
     if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
     return () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
   }, []);
