@@ -289,6 +289,35 @@ body{background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
 .workspace>div[style*="position: fixed"],.frame div[style*="z-index: 500"]{backdrop-filter:blur(7px)}
 .workspace>div[style*="position: fixed"]>div,.frame div[style*="z-index: 500"]>div{border-radius:22px!important;box-shadow:0 30px 65px #02041c65}
 @media(max-width:760px){.frame input[type=text],.frame input[type=search],.frame input:not([type]),.frame textarea{font-size:16px!important}}
+.liveStage{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,24%);align-items:start;gap:16px}
+.liveRoster{border:1px solid var(--border);border-radius:14px;padding:16px;background:var(--bg);margin-top:12px}
+.liveRoster h2{font-size:15px;letter-spacing:-.025em;margin:0 0 8px}
+.liveRoster ul{list-style:none;padding:0;margin:0;max-height:58vh;overflow:auto}
+.liveRoster li{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--border);font-size:14px;font-weight:650;overflow-wrap:anywhere}
+.liveRoster li span{position:relative;display:grid;place-items:center;flex:none;height:30px;width:30px;border-radius:50%;color:var(--sun);background:var(--surface2);font-weight:800}
+.liveRoster li span:after{content:"";position:absolute;right:0;bottom:0;width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 2px var(--bg)}
+.frame .liveRoster p{font-size:13px;margin:0}
+@media(max-width:820px){.liveStage{grid-template-columns:1fr;gap:4px}.liveRoster ul{max-height:36vh}}
+.isco[data-focus=on] .appTop{position:sticky;top:0;z-index:38;background:var(--bg);box-shadow:0 1px var(--border);margin-bottom:12px}
+.topTools .focusBtn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:0 13px;white-space:nowrap;border-radius:13px;font:750 13px Manrope,sans-serif;border:1px solid var(--border);color:var(--sun);background:var(--surface)}
+.topTools .focusBtn:hover{border-color:var(--sun);background:var(--surface2)}
+.topTools .focusBtn[aria-pressed=true]{color:var(--ink);background:var(--sun);border-color:var(--sun)}
+.topTools .resumeScreen{width:40px;padding:0}
+.focusNotice{position:absolute;top:95%;right:0;max-width:min(355px,95%);background:var(--surface2);border-radius:12px;padding:13px;display:flex;gap:10px;font-size:13px;box-shadow:0 8px 40px #01021860}
+.focusNotice button{padding:0 5px;font-size:18px}
+.exitDialog{margin:auto;background:var(--surface);color:var(--text);box-shadow:0 20px 90px #01021980;border:1px solid var(--border);border-radius:22px;padding:24px;width:min(390px,92vw);text-align:left}
+.exitDialog::backdrop{background:#040620b8;backdrop-filter:blur(6px)}
+.exitDialog h2{font-size:20px;letter-spacing:-.04em;margin:0 0 20px}
+.exitDialog label{color:var(--muted);font-size:14px}
+.exitDialog input{display:block;width:100%;margin:8px 0;padding:12px 14px;border:1px solid var(--border);border-radius:11px;background:var(--bg);color:var(--text);font-size:16px}
+.exitDialog [role=alert]{min-height:26px;font-size:13px;color:var(--red)}
+.exitDialog form>div:last-child{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
+.exitDialog form button{font-size:14px;font-weight:750;border-radius:11px;background:var(--surface2);min-height:42px;padding:0 16px}
+.exitDialog form button[type=submit]{background:var(--sun);color:var(--ink)}
+@media(min-width:761px) and (max-width:1170px){.topTools .scenes button span,.me span+span{display:none}.topTools .scenes button[aria-pressed=true]{padding:0;width:34px}.appTop{gap:6px}}
+@media(max-width:760px){.topTools .focusBtn{font-size:12px;padding:0 9px;min-height:36px}.topTools .resumeScreen{width:36px}.topTools .me{margin-left:0}}
+@media(max-width:458px){.topTools .scenes{display:none}}
+@media(max-width:340px){.topTools .focusBtn[aria-pressed] svg{display:none}.topTools .focusBtn{padding:0 7px}}
 `;
 
 // The valley is drawn on two low-resolution planes. Each layer has its own palette.
@@ -927,7 +956,101 @@ function Rail({teacher,admin,open,onAdmin,onExit,close,page,navigate}){
   </>;
 }
 
+// This only gates a UI preference. It grants no account or device privileges.
+async function matchesFocusCode(value){
+  const subtle=window.crypto.subtle;
+  const key=await subtle.importKey('raw',new TextEncoder().encode(value),'PBKDF2',false,['deriveBits']);
+  const salt=Uint8Array.from(atob('w/KaZQB9vB8cVHTG9bZFihbg0vs='),c=>c.charCodeAt(0));
+  const bits=await subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt,iterations:600000},key,256);
+  return btoa(String.fromCharCode(...new Uint8Array(bits)))==='H1KQRX6hrWoA6a9szGPHqYcFTAPNszJlNxCjGlH20Ns=';
+}
+function fullElement(){return document.fullscreenElement||document.webkitFullscreenElement;}
+function releaseFocusScreen(){
+  if(fullElement()!==document.documentElement)return;
+  try{(document.exitFullscreen||document.webkitExitFullscreen)?.call(document)?.catch(()=>{});}catch{}
+}
+function FocusButton({active,onChange}){
+  const dialog=useRef(null),input=useRef(null);
+  const [full,setFull]=useState(!!fullElement()),[error,report]=useState(''),[checking,check]=useState(false);
+  const [notice,notify]=useState('');
+  useEffect(()=>{
+    const sync=()=>{setFull(!!fullElement());notify('');};
+    document.addEventListener('fullscreenchange',sync);
+    document.addEventListener('webkitfullscreenchange',sync);
+    return ()=>{
+      document.removeEventListener('fullscreenchange',sync);
+      document.removeEventListener('webkitfullscreenchange',sync);
+    };
+  },[]);
+  useEffect(()=>{
+    if(!active)return;
+    function shortcuts(e){
+      if((e.ctrlKey||e.metaKey)&&!e.altKey&&['KeyP','KeyS','KeyO'].includes(e.code)&&e.cancelable)e.preventDefault();
+    }
+    document.addEventListener('keydown',shortcuts);
+    return ()=>document.removeEventListener('keydown',shortcuts);
+  },[active]);
+  async function enter(){
+    onChange(true);notify('');
+    if(fullElement())return;
+    const root=document.documentElement;
+    try{
+      await (root.requestFullscreen||root.webkitRequestFullscreen).call(root);
+    }catch{
+      notify('Brauzer to‘liq ekranga ruxsat bermadi. Dars rejimi shu oynada ishlayapti.');
+    }
+  }
+  async function submit(e){
+    e.preventDefault();
+    if(checking)return;
+    const form=dialog.current;
+    const value=input.current.value;
+    input.current.value='';check(true);report('');
+    try{
+      const valid=await matchesFocusCode(value);
+      if(!form.isConnected||!form.open)return;
+      if(!valid){report('Parol noto‘g‘ri. Qayta kiriting.');return;}
+      form.close();onChange(false);releaseFocusScreen();notify('');
+    }catch{report('Parol tekshirilmadi. Saytni HTTPS orqali oching.');}
+    finally{check(false);if(form.open)input.current?.focus();}
+  }
+  function ask(){
+    report('');input.current.value='';
+    dialog.current.showModal();input.current.focus();
+  }
+  return <>
+    {active&&!full&&<button className="focusBtn resumeScreen" onClick={enter} title="To‘liq ekranga qaytish" aria-label="To‘liq ekranga qaytish">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg>
+    </button>}
+    <button className="focusBtn" aria-pressed={active} onClick={active?ask:enter}
+      title={active?'Dars rejimini o‘chirish uchun parol kerak':'To‘liq ekran · Sayt musiqasi va animatsiyalar o‘chadi · Chiqish uchun parol kerak'}>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {active?<><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></>:<><path d="M9 3H5a2 2 0 0 0-2 2v4m12-6h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4m6 0h4a2 2 0 0 0 2-2v-4"/><circle cx="12" cy="12" r="4"/></>}
+      </svg>{active?'Rejimdan chiqish':'Dars rejimi'}
+    </button>
+    {active&&notice&&<div className="focusNotice" role="status">{notice}<button aria-label="Yopish" onClick={()=>notify('')}>×</button></div>}
+    <dialog ref={dialog} className="exitDialog" aria-labelledby="focusTitle" onClose={()=>{if(input.current)input.current.value='';report('');}}>
+      <form onSubmit={submit} autoComplete="off">
+        <h2 id="focusTitle">Dars rejimidan chiqish</h2>
+        <label htmlFor="exitCode">Chiqish parolini kiriting</label>
+        <input id="exitCode" type="password" required maxLength={128} autoComplete="off" ref={input} readOnly={checking} aria-invalid={!!error} aria-describedby="codeError"/>
+        <div id="codeError" role="alert">{error}</div>
+        <div><button type="button" onClick={()=>dialog.current.close()}>Bekor qilish</button>
+          <button type="submit" disabled={checking}>{checking?'Tekshirilmoqda…':'Chiqish'}</button></div>
+      </form>
+    </dialog>
+  </>;
+}
+
 export default function App(){
+  const [focused,setFocused]=useState(false);
+  function changeFocus(value){
+    setFocused(value);
+    try{
+      if(value)sessionStorage.setItem('isco:focus',user.uid);
+      else sessionStorage.removeItem('isco:focus');
+    }catch{}
+  }
   const [user,setUser]=useState(null),[userRole,setUserRole]=useState(null),[userProfile,setUserProfile]=useState(null);
   const [authLoading,setAuthLoading]=useState(true),[isAdmin,setIsAdmin]=useState(false);
   const [page,setPage]=useState('home'),[showAdminPanel,setShowAdminPanel]=useState(false),[sideOpen,setSideOpen]=useState(false);
@@ -942,7 +1065,11 @@ export default function App(){
       setIsAdmin(false);setShowAdminPanel(false);setSideOpen(false);
       setUserProfile(null);setUserRole(null);setPage('home');setUser(u);
       try{sessionStorage.removeItem('mb_admin');}catch{}
-      if(!u){setAuthLoading(false);return;}
+      if(!u){
+        try{sessionStorage.removeItem('isco:focus');}catch{}
+        setFocused(false);releaseFocusScreen();setAuthLoading(false);return;
+      }
+      try{setFocused(sessionStorage.getItem('isco:focus')===u.uid);}catch{}
       setAuthLoading(true);
       u.getIdTokenResult().then(({claims})=>{
         if(auth.currentUser?.uid===u.uid)setIsAdmin(claims.admin===true);
@@ -974,7 +1101,7 @@ export default function App(){
   const isTeacher=userRole==='teacher';
   const canUploadHomework=isTeacher||isAdmin;
   const name=String(userProfile?.name||user?.displayName||user?.email?.split('@')[0]||'O‘quvchi').trim()||'O‘quvchi';
-  return <div className="isco" data-mode={mode} data-motion={motion?'on':'off'}>
+  return <div className="isco" data-mode={mode} data-focus={focused?'on':'off'} data-motion={!focused&&motion?'on':'off'}>
     <style>{themeCss}</style>
     {authLoading?<div role="status" className="loading"><Brand/><span>Yuklanmoqda…</span></div>:!user?
       <Entrance mode={mode} motion={motion} flip={flip} change={change}/>:
@@ -986,9 +1113,10 @@ export default function App(){
             <button className="onPhone reveal" aria-label="Menyuni ochish" onClick={()=>setSideOpen(true)}><Icon id="menu" size={24}/></button>
             <div className="crumb"><Icon id={page} size={19}/>{labels[page]}</div>
             <div className="topTools">
-              <TimePicker mode={mode} change={change}/>
-              {page==='home'&&<Radio/>}
-              <Motion motion={motion} flip={flip}/>
+              <FocusButton active={focused} onChange={changeFocus}/>
+              {!focused&&<><TimePicker mode={mode} change={change}/>
+                {page==='home'&&<Radio/>}
+                <Motion motion={motion} flip={flip}/></>}
               <button className="me" aria-label="Profilni ochish" onClick={()=>navigate('profile')}>
                 <span className="avatar">{name[0].toUpperCase()}</span>
                 <span><b>{name}</b><small>{isTeacher?'Ustoz':isAdmin?'Admin':'O‘quvchi'}</small></span>
@@ -997,9 +1125,9 @@ export default function App(){
           </header>
           <div className={'frame route-'+page} style={paintProps(page)}>
             {page!=='home'&&<PageHeading page={page} teacher={isTeacher} key={page}/>}
-            <Classroom key={user.uid+String(isTeacher)} teacher={isTeacher} user={user} visible={page==='live'}/>
+            <Classroom key={user.uid+String(isTeacher)} teacher={isTeacher} user={user} studentName={name} visible={page==='live'}/>
             <div key={'view-'+page} className={'view view-'+page}>
-              {page==='home'&&<Home user={user} name={name} navigate={navigate} mode={mode} motion={motion} teacher={isTeacher}/>}
+              {page==='home'&&<Home user={user} name={name} navigate={navigate} mode={mode} motion={!focused&&motion} teacher={isTeacher}/>}
               {page==='results'&&isTeacher&&<Results/>}
               {page==='vocab'&&<VocabPage isAdmin={isAdmin}/>}
               {(page==='listening'||page==='reading')&&<TestPage key={page} type={page} isTeacher={isAdmin} user={user} userProfile={userProfile}/>}
