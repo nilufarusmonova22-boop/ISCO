@@ -1,6 +1,6 @@
 import Archive,{useRecording} from './Archive';
-import React,{useEffect,useRef,useState} from 'react';
-import {collection,doc,onSnapshot,setDoc,deleteDoc,serverTimestamp,updateDoc} from 'firebase/firestore';
+import React,{useCallback,useEffect,useRef,useState} from 'react';
+import {collection,doc,getDoc,onSnapshot,setDoc,deleteDoc,serverTimestamp,updateDoc} from 'firebase/firestore';
 import {db} from '../firebase';
 import {ResultModal} from './TestPage';
 import './Classroom.css';
@@ -42,114 +42,269 @@ async function describe(pc,description){
   });
   return pc.localDescription.sdp;
 }
-export default function Classroom({teacher,user,visible}){
+function stopMedia(s){
+  if(s.recorder?.state==='recording')s.recorder.stop();
+  const tracks=new Set([s.stream,s.screen,s.mic,s.mix?.stream].flatMap(stream=>stream?.getTracks()||[]));
+  tracks.forEach(track=>{track.onended=null;track.stop();});
+  s.audio?.close().catch(()=>{});
+}
+// Give WebRTC and the archive the same single audio track. Never play the mic locally.
+async function lessonStream(s){
+  const sounds=[...s.screen.getAudioTracks(),...(s.mic?.getAudioTracks()||[])];
+  const video=s.screen.getVideoTracks()[0];
+  if(sounds.length<=1)return new MediaStream([video,...sounds]);
+  const Context=window.AudioContext||window.webkitAudioContext;
+  s.audio=new Context();
+  s.mix=s.audio.createMediaStreamDestination();
+  s.sources=sounds.map(track=>{
+    const src=s.audio.createMediaStreamSource(new MediaStream([track]));
+    src.connect(s.mix);return src;
+  });
+  if(s.audio.state!=='running')await s.audio.resume();
+  return new MediaStream([video,...s.mix.stream.getAudioTracks()]);
+}
+function cleanName(value){
+  if(typeof value!=='string')return '';
+  return value.split('@')[0].replace(/\s+/g,' ').trim().slice(0,80);
+}
+function connectedNames(peers){
+  const names=new Map();
+  for(const pc of peers.values()){
+    if(pc.connectionState!=='connected')continue;
+    const label=pc.profileName||pc.sentName;
+    if(label||!names.has(pc.studentId))names.set(pc.studentId,label||'O‘quvchi · '+pc.studentId.slice(-4));
+  }
+  return Array.from(names,([uid,name])=>({uid,name})).sort((a,b)=>a.name.localeCompare(b.name,'uz'));
+}
+function Roster({people}){
+  return <aside className="liveRoster" aria-label="Darsdagi o‘quvchilar">
+    <h2>Darsdagi o‘quvchilar</h2>
+    <div aria-live="polite">{people.length?<ul>{people.map(person=>
+      <li key={person.uid}><span aria-hidden="true">{person.name[0].toUpperCase()}</span>{person.name}</li>)}</ul>:
+      <p>Hali hech kim ulanmadi.</p>}</div>
+  </aside>;
+}
+function watchViewers(s,alive,show,fail){
+  const refresh=()=>{if(alive())show(connectedNames(s.peers));};
+  s.unsub=onSnapshot(collection(s.ref,'viewers'),snap=>snap.docChanges().forEach(async change=>{
+    if(!alive())return;
+    const d=change.doc,key=d.id;
+    if(change.type==='removed'){
+      s.peers.get(key)?.close();s.peers.delete(key);refresh();return;
+    }
+    if(change.type!=='added')return;
+    const {uid,offer}=d.data();
+    if(typeof uid!=='string'||!uid||uid.includes('/'))return;
+    const pc=peer();s.peers.set(key,pc);pc.studentId=uid;
+    const valid=()=>alive()&&s.peers.get(key)===pc;
+    const remove=()=>{if(valid()){s.peers.delete(key);pc.close();refresh();}};
+    pc.onconnectionstatechange=()=>{
+      if(!valid())return;
+      if(['failed','closed'].includes(pc.connectionState))remove();
+      else refresh();
+    };
+    // The viewer document remains {uid, offer} under the existing Firestore rules.
+    pc.ondatachannel=({channel})=>{
+      if(channel.label!=='isco-name'){channel.close();return;}
+      channel.onmessage=({data})=>{
+        if(!valid()||typeof data!=='string')return;
+        pc.sentName=cleanName(data);refresh();channel.close();
+      };
+    };
+    getDoc(doc(db,'users',uid)).then(profile=>{
+      if(valid()){pc.profileName=cleanName(profile.data()?.name);refresh();}
+    }).catch(()=>{});
+    try{
+      await pc.setRemoteDescription({type:'offer',sdp:offer});
+      if(!valid())return;
+      s.stream.getTracks().forEach(t=>pc.addTrack(t,s.stream));
+      const answer=await describe(pc,await pc.createAnswer());
+      if(valid())await updateDoc(d.ref,{answer});
+    }catch{remove();}
+  }),fail);
+}
+function inProgress(entries,now){
+  return entries.filter(r=>r.stamp>0&&now-r.stamp<90000&&now-r.stamp>=-10000)
+    .sort((a,b)=>b.stamp-a.stamp);
+}
+
+export default function Classroom({teacher,user,studentName,visible}){
   const recording=useRecording();
-  const [title,nameLesson]=useState(''),[save,enable]=useState(true);
-  const video=useRef(null), current=useRef(null);
-  const [status,say]=useState(''), [active,setActive]=useState(false), [available,list]=useState([]), [count,show]=useState(0);
-  function stop(message=''){
+  const [title,nameLesson]=useState(''),[save,enable]=useState(true),[useMic,requestMic]=useState(true);
+  const [micState,setMic]=useState('off'),[quiet,setQuiet]=useState(true);
+  const video=useRef(null),current=useRef(null),attempt=useRef(null);
+  const [status,say]=useState(''),[active,setActive]=useState(false),[available,list]=useState([]),[people,show]=useState([]);
+  const stop=useCallback((message='')=>{
     const s=current.current;
     current.current=null;
     if(s){
-      clearInterval(s.timer); clearTimeout(s.timeout); s.unsub?.();
-      if(s.recorder?.state==='recording')s.recorder.stop();
-      s.stream?.getTracks().forEach(t=>t.stop());
-      s.peers.forEach(pc=>pc.close());
-      if(s.ref) deleteDoc(s.ref).catch(()=>{});
+      clearInterval(s.timer);clearTimeout(s.timeout);s.unsub?.();
+      stopMedia(s);
+      s.peers.forEach(pc=>pc.close());s.peers.clear();
+      if(s.ref)deleteDoc(s.ref).catch(()=>{});
     }
-    if(video.current) video.current.srcObject=null;
-    setActive(false);show(0);say(message);
-  }
+    if(video.current)video.current.srcObject=null;
+    setActive(false);setMic('off');setQuiet(true);show([]);say(message);
+  },[]);
   useEffect(()=>{
     const leave=()=>stop();
     window.addEventListener('pagehide',leave);
     return ()=>{window.removeEventListener('pagehide',leave);leave();};
-  },[]);
+  },[stop]);
+
   useEffect(()=>{
     if(teacher||!visible)return;
-    let entries=[];
+    let entries=[],closed=false,base=Date.now()-performance.now();
     const refresh=()=>{
-      const live=entries.filter(r=>Date.now()-r.pulse?.toMillis()<90000);
+      if(closed)return;
+      const live=inProgress(entries,base+performance.now());
       list(live);
       if(current.current&&!live.some(r=>r.id===current.current.room))stop('Dars tugadi.');
     };
-    const unsub=onSnapshot(rooms,s=>{entries=s.docs.map(d=>({...d.data(),id:d.id}));refresh();},()=>stop('Darslar ochilmadi. Firestore ruxsatlarini tekshiring.'));
+    // Student PCs may have an incorrect system clock. Use the host's clock, then
+    // resync from Firestore's server timestamps as new heartbeats arrive.
+    const abort=new AbortController();
+    fetch('/index.html',{method:'HEAD',cache:'no-store',signal:abort.signal}).then(res=>{
+      const time=Date.parse(res.headers.get('Date'));
+      if(!closed&&res.ok&&Number.isFinite(time)){base=time-performance.now();refresh();}
+    }).catch(()=>{});
+    const unsub=onSnapshot(rooms,{includeMetadataChanges:true},snap=>{
+      if(closed||snap.metadata.fromCache)return;
+      const next=snap.docs.map(d=>({id:d.id,recording:d.data().recording,stamp:d.data().pulse?.toMillis()||0}));
+      const heartbeats=next.filter(r=>entries.some(old=>old.id===r.id&&r.stamp>old.stamp));
+      if(heartbeats.length)base=Math.max(...heartbeats.map(r=>r.stamp))-performance.now();
+      entries=next;refresh();
+    },()=>{entries=[];list([]);stop('Darslar ochilmadi. Internet va Firebase ruxsatlarini tekshiring.');});
     const timer=setInterval(refresh,10000);
-    return ()=>{clearInterval(timer);unsub();stop();};
-  },[teacher,visible]);
-  async function start(room){
-    const s={peers:new Map(),room:room?.id};
-    current.current=s;setActive(true);
+    return ()=>{closed=true;abort.abort();clearInterval(timer);unsub();attempt.current=null;list([]);stop();};
+  },[teacher,visible,stop]);
+
+  async function share(){
+    if(current.current||recording.busy)return;
+    if(!navigator.mediaDevices?.getDisplayMedia)return say('Ekranni ulashish uchun saytni kompyuterda HTTPS orqali oching.');
+    const s={peers:new Map()};
+    current.current=s;setActive(true);say('Ulashiladigan oynani tanlang.');
     const alive=()=>current.current===s;
-    const fail=()=>{if(alive())stop('Ulanib bo‘lmadi. Internet va Firestore ruxsatlarini tekshirib, qayta urining.');};
+    const fail=()=>{if(alive())stop('Dars ochilmadi. Internet va Firebase ruxsatlarini tekshiring.');};
+    let step='screen';
     try{
-      if(teacher){
-        if(!navigator.mediaDevices?.getDisplayMedia)return stop('Kompyuterda HTTPS orqali oching.');
-        say('Ulashiladigan oynani tanlang.');
-        const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:15}},audio:true});
-        if(!alive()){stream.getTracks().forEach(t=>t.stop());return;}
-        s.stream=stream;video.current.srcObject=stream;
-        stream.getVideoTracks()[0].onended=()=>{if(alive())stop();};
-        s.ref=doc(rooms);
-        await setDoc(s.ref,{host:user.uid,pulse:serverTimestamp(),recording:false});
-        if(alive()&&save&&recording.begin(s,title))await updateDoc(s.ref,{recording:true});
-        if(!alive())return;
-        say('Ekran ulashilmoqda');
-        s.timer=setInterval(()=>updateDoc(s.ref,{pulse:serverTimestamp()}).catch(fail),25000);
-        const recount=()=>show([...s.peers.values()].filter(p=>p.connectionState==='connected').length);
-        s.unsub=onSnapshot(collection(s.ref,'viewers'),snap=>snap.docChanges().forEach(async change=>{
-          const d=change.doc,key=d.id;
-          if(change.type==='removed'){s.peers.get(key)?.close();s.peers.delete(key);recount();return;}
-          if(change.type!=='added'||!alive())return;
-          const pc=peer();s.peers.set(key,pc);
-          pc.onconnectionstatechange=()=>{if(alive()){if(pc.connectionState==='failed')pc.close();recount();}};
-          try{
-            await pc.setRemoteDescription({type:'offer',sdp:d.data().offer});
-            stream.getTracks().forEach(t=>pc.addTrack(t,stream));
-            const answer=await describe(pc,await pc.createAnswer());
-            if(alive()&&s.peers.get(key)===pc)await updateDoc(d.ref,{answer});
-          }catch{pc.close();if(alive())recount();}
-        }),fail);
-      }else{
-        say('Darsga ulanmoqda…');
-        const pc=peer();s.peers.set('teacher',pc);
-        const stream=new MediaStream();video.current.srcObject=stream;
-        pc.ontrack=e=>{if(alive())stream.addTrack(e.track);};
-        pc.onconnectionstatechange=()=>{
-          if(!alive())return;
-          if(pc.connectionState==='connected'){clearTimeout(s.timeout);say('Jonli dars · Ovoz uchun video boshqaruvidan foydalaning.');}
-          if(pc.connectionState==='failed')fail();
-          if(pc.connectionState==='disconnected')say('Aloqa uzildi. Qayta ulaning.');
-        };
-        pc.addTransceiver('video',{direction:'recvonly'});pc.addTransceiver('audio',{direction:'recvonly'});
-        const offer=await describe(pc,await pc.createOffer());
-        if(!alive())return;
-        s.ref=doc(collection(rooms,room.id,'viewers'));
-        s.timeout=setTimeout(fail,30000);
-        await setDoc(s.ref,{uid:user.uid,offer});
-        if(!alive())return;
-        s.unsub=onSnapshot(s.ref,d=>{
-          if(alive()&&d.data()?.answer&&!pc.remoteDescription)pc.setRemoteDescription({type:'answer',sdp:d.data().answer}).catch(fail);
-        },fail);
+      s.screen=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:15}},audio:true});
+      if(!alive()){stopMedia(s);return;}
+      s.screen.getVideoTracks()[0].onended=()=>{if(alive())stop();};
+      if(useMic){
+        step='mic';say('Mikrofondan foydalanishga ruxsat bering.');
+        s.mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
+        if(!alive()){stopMedia(s);return;}
+        const track=s.mic.getAudioTracks()[0];
+        track.onended=()=>{if(alive()){setMic('lost');say('Mikrofon uzildi. Ovozni tiklash uchun darsni qayta boshlang.');}};
+        setMic('on');
       }
-    }catch(e){if(alive()&&e.name==='NotAllowedError')stop('Ekran ulashish bekor qilindi yoki ruxsat berilmadi.');else fail();}
+      step='mix';
+      s.stream=await lessonStream(s);
+      if(!alive()){stopMedia(s);return;}
+      if(video.current)video.current.srcObject=s.stream;
+      step='room';s.ref=doc(rooms);
+      await setDoc(s.ref,{host:user.uid,pulse:serverTimestamp(),recording:false});
+      if(!alive())return;
+      if(save&&recording.begin(s,title))await updateDoc(s.ref,{recording:true});
+      if(!alive())return;
+      say('Ekran ulashilmoqda.');
+      s.timer=setInterval(()=>updateDoc(s.ref,{pulse:serverTimestamp()}).catch(fail),25000);
+      watchViewers(s,alive,show,fail);
+    }catch{
+      if(!alive())return;
+      if(step==='screen')stop('Ekran tanlanmadi yoki ulashishga ruxsat berilmadi.');
+      else if(step==='mic')stop('Mikrofon ochilmadi. Brauzerda ruxsat bering yoki mikrofon belgisini olib, qayta boshlang.');
+      else if(step==='mix')stop('Ovozlarni qo‘shib bo‘lmadi. Ekran ovozini ulashmasdan, mikrofon bilan qayta boshlang.');
+      else fail();
+    }
   }
-  useEffect(()=>{if(teacher&&video.current&&current.current?.stream)video.current.srcObject=current.current.stream;},[teacher,visible]);
-  if(!visible&&teacher&&active)return <div className="classroom" style={{padding:8}}><div className="tools">Ekran ulashilmoqda {recording.progress} <button className="end" onClick={()=>stop()}>To‘xtatish</button><video hidden ref={video} autoPlay muted/></div></div>;
+  function toggleMic(){
+    const track=current.current?.mic?.getAudioTracks()[0];
+    if(!track||track.readyState==='ended')return;
+    track.enabled=!track.enabled;setMic(track.enabled?'on':'muted');
+  }
+
+  const join=useCallback(async room=>{
+    if(teacher||!visible||current.current)return;
+    attempt.current=room.id;
+    const s={peers:new Map(),room:room.id};
+    current.current=s;setActive(true);say('Darsga ulanmoqda…');
+    const alive=()=>current.current===s;
+    const fail=()=>{if(alive())stop('Ulanish uzildi. Internetni tekshirib, qayta ulaning.');};
+    try{
+      const pc=peer();s.peers.set('teacher',pc);
+      const channel=pc.createDataChannel('isco-name');
+      channel.onopen=()=>{if(alive()&&channel.readyState==='open')channel.send(cleanName(studentName)||cleanName(user.displayName)||cleanName(user.email));};
+      s.stream=new MediaStream();
+      video.current.muted=true;video.current.srcObject=s.stream;
+      pc.ontrack=e=>{if(alive())s.stream.addTrack(e.track);};
+      pc.onconnectionstatechange=()=>{
+        if(!alive())return;
+        clearTimeout(s.timeout);
+        if(pc.connectionState==='connected'){say('');video.current?.play().catch(()=>{});}
+        else if(pc.connectionState==='failed'||pc.connectionState==='closed')fail();
+        else{
+          if(pc.connectionState==='disconnected')say('Aloqa tiklanmoqda…');
+          s.timeout=setTimeout(fail,pc.connectionState==='disconnected'?13000:30000);
+        }
+      };
+      pc.addTransceiver('video',{direction:'recvonly'});pc.addTransceiver('audio',{direction:'recvonly'});
+      const offer=await describe(pc,await pc.createOffer());
+      if(!alive())return;
+      s.ref=doc(collection(rooms,room.id,'viewers'));
+      s.timeout=setTimeout(fail,30000);
+      await setDoc(s.ref,{uid:user.uid,offer});
+      if(!alive())return;
+      s.unsub=onSnapshot(s.ref,d=>{
+        if(alive()&&d.data()?.answer&&!pc.remoteDescription)pc.setRemoteDescription({type:'answer',sdp:d.data().answer}).catch(fail);
+      },fail);
+    }catch{fail();}
+  },[teacher,visible,studentName,user,stop]);
+  useEffect(()=>{
+    const room=available[0];
+    if(!teacher&&visible&&room&&!current.current&&attempt.current!==room.id)join(room);
+  },[teacher,visible,available,join]);
+  useEffect(()=>{
+    if(teacher&&video.current&&current.current?.stream)video.current.srcObject=current.current.stream;
+  },[teacher,visible,active]);
+
+  const micButton=(micState==='on'||micState==='muted')&&<button aria-pressed={micState==='on'} onClick={toggleMic}>
+    {micState==='on'?'Mikrofonni o‘chirish':'Mikrofonni yoqish'}</button>;
+  if(!visible&&teacher&&active)return <div className="classroom" style={{padding:8}}><div className="tools">
+    {status} {recording.progress} {micButton}<button className="end" onClick={()=>stop()}>To‘xtatish</button>
+    <video hidden ref={video} autoPlay muted playsInline/></div></div>;
   return <section className="classroom" hidden={!visible}>
     <small>LIVE CLASS</small><h1>Jonli dars</h1>
-    <p>{teacher?'Faqat kerakli oynani tanlang. Darsga kirgan o‘quvchilar uni ko‘radi.':'O‘qituvchi ekranini tomosha qiling. Kamera va mikrofon kerak emas.'}</p>
-    {teacher&&!active&&<div className="tools" style={{marginBottom:16}}>
-      <input placeholder="Dars nomi" aria-label="Dars nomi" maxLength={100} value={title} onChange={e=>nameLesson(e.target.value)}/>
-      <label><input type="checkbox" checked={save} onChange={e=>enable(e.target.checked)}/> Darsni arxivga saqlash</label>
-    </div>}
-    {teacher&&save&&<p>Yozuvni barcha akkauntga kirgan foydalanuvchilar ko‘ra oladi. Mikrofon yozilmaydi. Yuklash tugaguncha sahifani yopmang.</p>}
+    {teacher&&!active&&<>
+      <p>Ulashmoqchi bo‘lgan oynani tanlang. Mikrofon yoqilsa, ovozingiz darsda va uning yozuvida eshitiladi.</p>
+      <div className="tools" style={{marginBottom:16}}>
+        <input placeholder="Dars nomi" aria-label="Dars nomi" maxLength={100} value={title} onChange={e=>nameLesson(e.target.value)}/>
+        <label><input type="checkbox" checked={useMic} onChange={e=>requestMic(e.target.checked)}/> Mikrofon</label>
+        <label><input type="checkbox" checked={save} onChange={e=>enable(e.target.checked)}/> Arxivga saqlash</label>
+      </div>
+      {save&&<p>Yozuvni saytga kirgan barcha foydalanuvchilar ko‘ra oladi. Yuklash tugaguncha sahifani yopmang.</p>}
+    </>}
     {teacher&&<><p role="status">{recording.progress}</p>{recording.actions}</>}
     {!teacher&&active&&available.find(r=>r.id===current.current?.room)?.recording&&<p>🔴 Dars yozilmoqda</p>}
-    <div className="tools">{active?<button className="end" onClick={()=>stop()}>{teacher?'Ulashishni to‘xtatish':'Chiqish'}</button>:teacher?<button disabled={recording.busy} onClick={()=>start()}>Ekranni ulashish</button>:available.length?available.map((r,i)=><button key={r.id} onClick={()=>start(r)}>{r.recording?'🔴 Yozilmoqda · ':''}Darsga kirish {available.length>1?i+1:''}</button>):'O‘qituvchi darsni boshlashini kuting…'}
-    {teacher&&active&&<span>{count} ta ulanish</span>}</div>
+    <div className="tools">
+      {active?<>{micButton}
+        {!teacher&&quiet&&<button onClick={()=>{
+          const player=video.current;player.muted=false;player.volume=1;
+          player.play().catch(()=>say('Ovoz uchun videodagi ijro tugmasini bosing.'));
+        }}>Ovozni yoqish</button>}
+        <button className="end" onClick={()=>stop()}>{teacher?'Ulashishni to‘xtatish':'Darsdan chiqish'}</button></>:
+        teacher?<button disabled={recording.busy} onClick={share}>Ekranni ulashish</button>:
+        available.length?available.map((r,i)=><button key={r.id} onClick={()=>join(r)}>Qayta ulanish {available.length>1?i+1:''}</button>):
+        'Ustoz darsni boshlaganda ekrani shu yerda ochiladi.'}
+    </div>
     <p role="status">{status}</p>
-    <video hidden={!active} ref={video} autoPlay playsInline muted controls={!teacher} style={{width:'100%',maxHeight:'68vh',background:'#05070e',borderRadius:14}}/>
+    <div className={teacher&&active?'liveStage':''}>
+      <video hidden={!active} ref={video} autoPlay playsInline muted={teacher||quiet} controls={!teacher}
+        onVolumeChange={e=>{if(!teacher)setQuiet(e.currentTarget.muted||!e.currentTarget.volume);}}
+        style={{width:'100%',maxHeight:'68vh',background:'#05070e',borderRadius:14,objectFit:'contain',marginTop:12}}/>
+      {teacher&&active&&<Roster people={people}/>}
+    </div>
     {visible&&!active&&<Archive teacher={teacher}/>}
   </section>;
 }
