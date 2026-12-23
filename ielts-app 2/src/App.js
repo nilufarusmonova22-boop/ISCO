@@ -298,6 +298,15 @@ body{background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
 .liveRoster li span:after{content:"";position:absolute;right:0;bottom:0;width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 2px var(--bg)}
 .frame .liveRoster p{font-size:13px;margin:0}
 @media(max-width:820px){.liveStage{grid-template-columns:1fr;gap:4px}.liveRoster ul{max-height:36vh}}
+.isco[data-focus=on] .workspace{--bar:68px;--gap:clamp(12px,2vw,32px)}
+.isco[data-focus=on] .rail{position:fixed;inset:0 auto 0 0;z-index:110;width:min(282px,85vw);visibility:hidden;transform:translateX(-102%)}
+.isco[data-focus=on] .rail.revealed{transform:none;visibility:visible}
+.isco[data-focus=on] .onPhone{display:flex;align-items:center;justify-content:center;width:38px;height:38px}
+.isco[data-focus=on] .shade{display:block;position:fixed;inset:0;z-index:109;background:#03061bb8;backdrop-filter:blur(4px)}
+.isco[data-focus=on] .topTools{margin-left:auto}
+.isco[data-focus=on] .dock,.isco[data-focus=on] .chapterArt,.isco[data-focus=on] .route-live>.chapter{display:none}
+.isco[data-focus=on] .frame,.isco[data-focus=on] .appTop{max-width:1600px}
+.isco[data-focus=on] .route-live video:not([hidden]){display:block;max-height:calc(100dvh - 220px)!important;min-height:min(40vh,16rem)}
 .isco[data-focus=on] .appTop{position:sticky;top:0;z-index:38;background:var(--bg);box-shadow:0 1px var(--border);margin-bottom:12px}
 .topTools .focusBtn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:0 13px;white-space:nowrap;border-radius:13px;font:750 13px Manrope,sans-serif;border:1px solid var(--border);color:var(--sun);background:var(--surface)}
 .topTools .focusBtn:hover{border-color:var(--sun);background:var(--surface2)}
@@ -990,14 +999,22 @@ function FocusButton({active,onChange}){
     document.addEventListener('keydown',shortcuts);
     return ()=>document.removeEventListener('keydown',shortcuts);
   },[active]);
+  useEffect(()=>{
+    if(!notice)return;
+    const timer=setTimeout(()=>notify(''),8500);
+    return ()=>clearTimeout(timer);
+  },[notice]);
   async function enter(){
     onChange(true);notify('');
     if(fullElement())return;
     const root=document.documentElement;
     try{
-      await (root.requestFullscreen||root.webkitRequestFullscreen).call(root);
+      if(root.requestFullscreen)await root.requestFullscreen({navigationUI:'hide'});
+      else await root.webkitRequestFullscreen();
     }catch{
-      notify('Brauzer to‘liq ekranga ruxsat bermadi. Dars rejimi shu oynada ishlayapti.');
+      const touch=/Android|iPhone|iPad/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+      const shortcut=/Mac/i.test(navigator.platform)?'Fn + F':'F11';
+      notify('Dars rejimi shu oynada ishlayapti.'+(touch?'':' To‘liq ekran uchun '+shortcut+' tugmasini bosing.'));
     }
   }
   async function submit(e){
