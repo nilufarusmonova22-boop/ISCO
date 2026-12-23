@@ -327,6 +327,21 @@ body{background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
 @media(max-width:760px){.topTools .focusBtn{font-size:12px;padding:0 9px;min-height:36px}.topTools .resumeScreen{width:36px}.topTools .me{margin-left:0}}
 @media(max-width:458px){.topTools .scenes{display:none}}
 @media(max-width:340px){.topTools .focusBtn[aria-pressed] svg{display:none}.topTools .focusBtn{padding:0 7px}}
+.isco .winGuide{width:min(466px,93vw);max-height:90vh;overflow:auto;padding:24px}
+.winGuide .winTop{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.winGuide .winTop span{color:var(--sun);font-weight:800;letter-spacing:.12em;font-size:11px}
+.winGuide .winTop button{width:30px;height:30px;border-radius:10px;font-size:22px;background:var(--surface2)}
+.winGuide h2{font-size:23px;margin:4px 0 12px}
+.winGuide p,.winGuide ol{font-size:14px;line-height:1.55;color:var(--muted);margin:10px 0 15px}
+.winGuide ol{padding-left:20px}.winGuide li{padding-left:4px;margin:9px 0}.winGuide li::marker{color:var(--sun);font-weight:700}
+.winGuide b,.winGuide kbd{color:var(--text)}
+.winGuide a{color:var(--sun);font-weight:750;text-decoration:underline;text-underline-offset:3px}
+.winGuide .winTip{border-radius:12px;background:var(--surface2);padding:13px;color:var(--text)}
+.winGuide kbd{font-family:inherit;font-weight:800;color:var(--sun)}
+.winGuide .winPrimary,.winGuide .winBasic{display:block;width:100%;font-size:14px;font-weight:750;border-radius:12px;padding:13px 7px;margin-top:9px}
+.winGuide .winPrimary{background:var(--sun);color:var(--ink)}
+.winGuide .winBasic{border:1px solid var(--border);color:var(--text)}
+.winGuide [role=status]{color:var(--sun)}.winGuide [role=status]:empty{display:none}
 `;
 
 // The valley is drawn on two low-resolution planes. Each layer has its own palette.
@@ -965,6 +980,93 @@ function Rail({teacher,admin,open,onAdmin,onExit,close,page,navigate}){
   </>;
 }
 
+// This identifies which help to display. It is not proof of an exam session.
+const sebClient=/\bSEB\b|SafeExamBrowser/i.test(navigator.userAgent);
+const windowsPC=/Windows NT/i.test(navigator.userAgent);
+async function createLessonProfile(passphrase){
+  // SEB uses a hexadecimal SHA-256 quit verifier in its session plist.
+  const encoder=new TextEncoder();
+  const digest=await window.crypto.subtle.digest('SHA-256',encoder.encode(passphrase));
+  const verifier=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('').toUpperCase();
+  const settings={
+    sebConfigPurpose:0,startURL:'https://isco-ielts.vercel.app/',browserViewMode:1,
+    allowQuit:true,hashedQuitPassword:verifier,quitURL:'',allowReconfiguration:false,
+    createNewDesktop:true,killExplorerShell:false,enableBrowserWindowToolbar:false,
+    showTaskBar:true,showSideMenu:false,showReloadButton:false,showTime:true,
+    audioMute:false,allowAudioCapture:false,allowVideoCapture:false,allowWlan:false,
+    enableStartMenu:false,enableAltTab:false,enableAltF4:false,enableAltEsc:false,
+    enableCtrlEsc:false,enableChromeNotifications:false,allowBrowsingBackForward:false,
+    newBrowserWindowByLinkPolicy:0,newBrowserWindowByScriptPolicy:0,
+    newBrowserWindowByLinkBlockForeign:true,newBrowserWindowByScriptBlockForeign:true,
+    allowDownUploads:false,allowDownloads:false,allowUploads:false,
+    URLFilterEnable:true,URLFilterEnableContentFilter:false,
+    URLFilterRules:[{active:true,action:1,regex:true,expression:'^https://isco-ielts\\.vercel\\.app(:443)?([/?#].*)?$'}]
+  };
+  function plist(v){
+    if(Array.isArray(v))return '<array>'+v.map(plist).join('')+'</array>';
+    if(typeof v==='object')return '<dict>'+Object.entries(v).map(([k,item])=>'<key>'+k+'</key>'+plist(item)).join('')+'</dict>';
+    if(typeof v==='boolean')return v?'<true/>':'<false/>';
+    if(typeof v==='number')return '<integer>'+v+'</integer>';
+    return '<string>'+v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')+'</string>';
+  }
+  const xml='<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">'+plist(settings)+'</plist>';
+  async function gz(parts){
+    const stream=new Blob(parts).stream().pipeThrough(new window.CompressionStream('gzip'));
+    return new Response(stream).arrayBuffer();
+  }
+  return new Blob([await gz(['plnd',await gz([xml])])],{type:'application/seb'});
+}
+function WindowsLesson({teacher,box,ordinary}){
+  const [editor,showEditor]=useState(false),[message,tell]=useState(''),[busy,setBusy]=useState(false);
+  function reset(){showEditor(false);tell('');}
+  async function prepare(e){
+    e.preventDefault();
+    if(busy)return;
+    const form=e.currentTarget,code=form.elements.newCode,confirm=form.elements.confirmCode;
+    if(code.value!==confirm.value){tell('Ikkala parol bir xil bo‘lishi kerak.');confirm.focus();return;}
+    setBusy(true);tell('');
+    try{
+      const data=createLessonProfile(code.value);
+      form.reset();
+      const blob=await data;
+      if(!form.isConnected||!box.current?.open)return;
+      const url=URL.createObjectURL(blob),link=document.createElement('a');
+      link.download='ISCO-Windows.seb';link.href=url;
+      form.appendChild(link);link.click();link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),30000);
+      tell('Fayl tayyor. Avval bitta Windows kompyuterida ochib, Ctrl + Q orqali chiqishni sinang.');
+    }catch{tell('Fayl yaratilmadi. Chrome yoki Edge brauzerini yangilab ko‘ring.');}
+    finally{setBusy(false);}
+  }
+  return <dialog className="exitDialog winGuide" ref={box} aria-labelledby="modeHeading" onClose={reset}>
+    <div className="winTop"><span>ISCO · WINDOWS 11</span><button type="button" aria-label="Yopish" onClick={()=>box.current.close()}>×</button></div>
+    {sebClient?<><h2 id="modeHeading">SEB’dan chiqish</h2><p><kbd>Ctrl + Q</kbd> tugmalarini bosing. Ochilgan oynada ustoz chiqish parolini kiritadi.</p></>:
+    editor&&teacher?<form onSubmit={prepare} autoComplete="off">
+      <h2 id="modeHeading">Sinf uchun yangi profil</h2>
+      <p>Bu parol shu fayl bilan ochilgan darsdan chiqishda so‘raladi. Akkaunt parolini ishlatmang.</p>
+      <label htmlFor="newCode">Yangi chiqish paroli</label>
+      <input type="password" name="newCode" id="newCode" minLength={8} maxLength={128} required autoComplete="new-password"/>
+      <label htmlFor="confirmCode">Parolni takrorlang</label>
+      <input type="password" name="confirmCode" id="confirmCode" minLength={8} maxLength={128} required autoComplete="new-password"/>
+      <p>Profil shu qurilmada yaratiladi. Faylni faqat sinfingizga bering. Avvalgi fayllar o‘zgarmaydi.</p>
+      <p role="status">{message}</p>
+      <div><button type="button" onClick={reset}>Ortga</button><button type="submit" disabled={busy}>.seb faylini olish</button></div>
+    </form>:<>
+      <h2 id="modeHeading">Himoyalangan dars</h2>
+      <p>Safe Exam Browser (SEB) dars davomida ISCO’ni to‘liq ekranda ochadi va boshqa oynalarga o‘tishni cheklaydi.</p>
+      <ol>
+        <li>Avval ishlaringizni saqlang. Windows 11 kompyuteriga <a href="https://safeexambrowser.org/download_en.html" target="_blank" rel="noopener noreferrer">Safe Exam Browser</a>ni bir marta o‘rnating.</li>
+        <li>Bildirishnomalarni vaqtincha o‘chirish uchun <b>Settings → System → Notifications</b> bo‘limida <b>Notifications</b>ni o‘chiring.</li>
+        <li>Ustoz bergan <b>ISCO-Windows.seb</b> faylini ikki marta bosing va SEB ichida ISCO hisobingizga kiring.</li>
+      </ol>
+      <p className="winTip"><kbd>Ctrl + Q</kbd> orqali chiqishda ustoz paroli kerak. Faylni faqat roziligingiz bilan, ustoz yoningizda bo‘lganda oching.</p>
+      {teacher&&<><p>Ustoz ekran ulashish uchun oddiy brauzerda qoladi. Profil o‘quvchilar uchun.</p>
+        <button className="winPrimary" type="button" onClick={()=>showEditor(true)}>Sinf uchun profil yaratish</button></>}
+      {(teacher||!windowsPC)&&<button className="winBasic" type="button" onClick={()=>{box.current.close();ordinary();}}>Oddiy to‘liq ekran · cheklovsiz</button>}
+    </>}
+  </dialog>;
+}
+
 // This only gates a UI preference. It grants no account or device privileges.
 async function matchesFocusCode(value){
   const subtle=window.crypto.subtle;
@@ -978,7 +1080,10 @@ function releaseFocusScreen(){
   if(fullElement()!==document.documentElement)return;
   try{(document.exitFullscreen||document.webkitExitFullscreen)?.call(document)?.catch(()=>{});}catch{}
 }
-function FocusButton({active,onChange}){
+function FocusButton({active,onChange,teacher}){
+  const guide=useRef(null);
+  const openGuide=()=>guide.current.showModal();
+  const protectedSetup=teacher||windowsPC||sebClient;
   const dialog=useRef(null),input=useRef(null);
   const [full,setFull]=useState(!!fullElement()),[error,report]=useState(''),[checking,check]=useState(false);
   const [notice,notify]=useState('');
@@ -1036,14 +1141,15 @@ function FocusButton({active,onChange}){
     dialog.current.showModal();input.current.focus();
   }
   return <>
-    {active&&!full&&<button className="focusBtn resumeScreen" onClick={enter} title="To‘liq ekranga qaytish" aria-label="To‘liq ekranga qaytish">
+    <WindowsLesson teacher={teacher} box={guide} ordinary={enter}/>
+    {!sebClient&&active&&!full&&<button className="focusBtn resumeScreen" onClick={enter} title="To‘liq ekranga qaytish" aria-label="To‘liq ekranga qaytish">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg>
     </button>}
-    <button className="focusBtn" aria-pressed={active} onClick={active?ask:enter}
-      title={active?'Dars rejimini o‘chirish uchun parol kerak':'To‘liq ekran · Sayt musiqasi va animatsiyalar o‘chadi · Chiqish uchun parol kerak'}>
+    <button className="focusBtn" aria-pressed={active} onClick={sebClient?openGuide:active?ask:protectedSetup?openGuide:enter}
+      title={sebClient?'SEB’dan chiqish':!active&&protectedSetup?'Windows 11 uchun himoyalangan dars':active?'Dars rejimini o‘chirish uchun parol kerak':'To‘liq ekran · Sayt musiqasi va animatsiyalar o‘chadi · Chiqish uchun parol kerak'}>
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         {active?<><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></>:<><path d="M9 3H5a2 2 0 0 0-2 2v4m12-6h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4m6 0h4a2 2 0 0 0 2-2v-4"/><circle cx="12" cy="12" r="4"/></>}
-      </svg>{active?'Rejimdan chiqish':'Dars rejimi'}
+      </svg>{sebClient?'SEB · Chiqish':active?'Rejimdan chiqish':'Dars rejimi'}
     </button>
     {active&&notice&&<div className="focusNotice" role="status">{notice}<button aria-label="Yopish" onClick={()=>notify('')}>×</button></div>}
     <dialog ref={dialog} className="exitDialog" aria-labelledby="focusTitle" onClose={()=>{if(input.current)input.current.value='';report('');}}>
@@ -1060,7 +1166,8 @@ function FocusButton({active,onChange}){
 }
 
 export default function App(){
-  const [focused,setFocused]=useState(false);
+  const [basicFocus,setFocused]=useState(false);
+  const focused=sebClient||basicFocus;
   function changeFocus(value){
     setFocused(value);
     try{
@@ -1086,7 +1193,7 @@ export default function App(){
         try{sessionStorage.removeItem('isco:focus');}catch{}
         setFocused(false);releaseFocusScreen();setAuthLoading(false);return;
       }
-      try{setFocused(sessionStorage.getItem('isco:focus')===u.uid);}catch{}
+      try{setFocused(!(windowsPC&&!sebClient)&&sessionStorage.getItem('isco:focus')===u.uid);}catch{}
       setAuthLoading(true);
       u.getIdTokenResult().then(({claims})=>{
         if(auth.currentUser?.uid===u.uid)setIsAdmin(claims.admin===true);
@@ -1130,7 +1237,7 @@ export default function App(){
             <button className="onPhone reveal" aria-label="Menyuni ochish" onClick={()=>setSideOpen(true)}><Icon id="menu" size={24}/></button>
             <div className="crumb"><Icon id={page} size={19}/>{labels[page]}</div>
             <div className="topTools">
-              <FocusButton active={focused} onChange={changeFocus}/>
+              <FocusButton teacher={isTeacher||isAdmin} active={focused} onChange={changeFocus}/>
               {!focused&&<><TimePicker mode={mode} change={change}/>
                 {page==='home'&&<Radio/>}
                 <Motion motion={motion} flip={flip}/></>}
